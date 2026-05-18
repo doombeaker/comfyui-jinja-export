@@ -459,10 +459,19 @@ class JinjaExportDialog {
       if (!replaced[nodeId] || !replaced[nodeId].inputs) continue;
       for (const w of node.widgets) {
         const varName = this.customNames[`${nodeId}-${w.name}`] || w.name;
-        replaced[nodeId].inputs[w.name] = `{{ request.${varName} }}`;
+        const defaultVal = this.toJinjaDefault(w.value);
+        replaced[nodeId].inputs[w.name] = `{{ request.${varName}|default(${defaultVal}) }}`;
       }
     }
     return this.toJinjaJson(replaced, 0);
+  }
+
+  toJinjaDefault(val) {
+    if (typeof val === "string") return JSON.stringify(val);
+    if (typeof val === "number") return String(val);
+    if (typeof val === "boolean") return String(val);
+    if (val === null) return "null";
+    return JSON.stringify(val);
   }
 
   toJinjaJson(obj, depth) {
