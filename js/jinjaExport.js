@@ -73,6 +73,10 @@ function loadCSS() {
 .je-export-step{display:flex;flex-direction:column;gap:12px}
 .je-output-json{background:#0d0d1a;border:1px solid #333;border-radius:6px;padding:12px;font-size:11px;line-height:1.5;color:#b0b0d0;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:400px;overflow-y:auto;margin:0;font-family:"SF Mono","Fira Code","JetBrains Mono",Consolas,monospace}
 .je-export-actions{display:flex;gap:8px}
+.je-widget-arrow{color:#555;font-size:11px;margin:0 4px}
+.je-widget-varname{color:#7c3aed;font-size:12px;cursor:pointer;padding:1px 6px;border-radius:3px;background:#7c3aed18;font-weight:500}
+.je-widget-varname:hover{background:#7c3aed30}
+.je-rename-input{background:#1a1a2e;border:1px solid #7c3aed;color:#e0e0e0;padding:2px 6px;border-radius:3px;font-size:12px;outline:none;width:120px;font-family:inherit}
 `;
   document.head.appendChild(style);
 }
@@ -141,6 +145,9 @@ class JinjaExportDialog {
     this.originalNodeColors = new Map();
     this._originalOnNodeSelected = null;
     this._highlightTimer = null;
+    this.fullPrompt = null;
+    this.customNames = {};
+    this.editingKey = null;
   }
 
   open() {
@@ -156,6 +163,9 @@ class JinjaExportDialog {
       this.collapsedNodes = {};
       this.sidebarCollapsed = false;
       this.highlightedNodeId = null;
+      this.fullPrompt = null;
+      this.customNames = {};
+      this.editingKey = null;
       this.saveOriginalNodeColors();
       this.fetchWorkflowIO();
       this.render();
@@ -293,6 +303,7 @@ class JinjaExportDialog {
   async fetchWorkflowIO() {
     try {
       const graphData = await app.graphToPrompt();
+      this.fullPrompt = graphData.output;
       const responseData = parseWorkflowIO({
         prompt: graphData.output,
         extra_data: {
@@ -441,23 +452,43 @@ class JinjaExportDialog {
   }
 
   renderOutput() {
-    const output = {};
+    if (!this.fullPrompt) return "";
+    const replaced = JSON.parse(JSON.stringify(this.fullPrompt));
     for (const node of this.selectedNodes) {
-      const nodeKey = `node_${node.id}`;
-      output[nodeKey] = {
-        title: node.title,
-        fields: {},
-      };
+      const nodeId = String(node.id);
+      if (!replaced[nodeId] || !replaced[nodeId].inputs) continue;
       for (const w of node.widgets) {
-        output[nodeKey].fields[w.name] = w.value;
+        const varName = this.customNames[`${nodeId}-${w.name}`] || w.name;
+        replaced[nodeId].inputs[w.name] = `{{ request.${varName} }}`;
       }
     }
-    return output;
+    return this.toJinjaJson(replaced, 0);
+  }
+
+  toJinjaJson(obj, depth) {
+    const pad = "  ".repeat(depth);
+    const pad1 = "  ".repeat(depth + 1);
+    if (obj === null) return "null";
+    if (typeof obj === "number") return String(obj);
+    if (typeof obj === "boolean") return String(obj);
+    if (typeof obj === "string") {
+      if (obj.startsWith("{{ request.") && obj.endsWith(" }}")) return obj;
+      return JSON.stringify(obj);
+    }
+    if (Array.isArray(obj)) {
+      const items = obj.map((v) => this.toJinjaJson(v, depth + 1));
+      return `[${items.join(", ")}]`;
+    }
+    const entries = Object.entries(obj);
+    const fields = entries.map(([k, v]) => {
+      const val = this.toJinjaJson(v, depth + 1);
+      return `${pad1}${JSON.stringify(k)}: ${val}`;
+    });
+    return `{\n${fields.join(",\n")}\n${pad}}`;
   }
 
   copyOutput() {
-    const output = this.renderOutput();
-    const text = JSON.stringify(output, null, 2);
+    const text = this.renderOutput();
     navigator.clipboard.writeText(text).then(() => {
       const btn = this.container?.querySelector(".je-copy-btn");
       if (btn) {
@@ -549,7 +580,7 @@ class JinjaExportDialog {
     const container = el("div", "je-selected-list");
     const header = el("div", "je-list-header");
     header.appendChild(el("h3", "", { textContent: "Selected Params" }));
-    const clearBtn = el("button", "je-text-btn", { textContent: "Clear All", onClick: () => { this.checkedParams = {}; this.updateSelectedNodes(); this.render(); } });
+    const clearBtn = el("button", "je-text-btn", { textContent: "Clear All", onClick: () => { this.checkedParams = {}; this.customNames = {}; this.updateSelectedNodes(); this.render(); } });
     header.appendChild(clearBtn);
     container.appendChild(header);
 
@@ -561,12 +592,47 @@ class JinjaExportDialog {
       nodeEl.appendChild(nodeHeader);
 
       for (const w of node.widgets) {
+        const paramKey = `${node.id}-${w.name}`;
+        const varName = this.customNames[paramKey] || w.name;
+        const isEditing = this.editingKey === paramKey;
+
         const widgetEl = el("div", "je-selected-widget");
-        widgetEl.appendChild(el("span", "je-widget-name", { textContent: w.displayName }));
-        widgetEl.appendChild(el("span", "je-widget-value", { textContent: String(w.value ?? "") }));
+
+        if (isEditing) {
+          const input = el("input", "je-rename-input", {
+            type: "text",
+            value: varName,
+          });
+          input.addEventListener("blur", () => {
+            this.setCustomName(paramKey, input.value.trim() || w.name);
+            this.editingKey = null;
+          });
+          input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              this.setCustomName(paramKey, input.value.trim() || w.name);
+              this.editingKey = null;
+              this.render();
+            } else if (e.key === "Escape") {
+              this.editingKey = null;
+              this.render();
+            }
+          });
+          widgetEl.appendChild(input);
+          setTimeout(() => { input.focus(); input.select(); }, 0);
+        } else {
+          widgetEl.appendChild(el("span", "je-widget-name", { textContent: w.displayName }));
+          widgetEl.appendChild(el("span", "je-widget-arrow", { textContent: "→" }));
+          widgetEl.appendChild(el("span", "je-widget-varname", {
+            textContent: varName,
+            onClick: () => { this.editingKey = paramKey; this.render(); },
+          }));
+        }
+
+        widgetEl.appendChild(el("span", "je-widget-value", { textContent: String(w.value ?? "").substring(0, 30) }));
         const removeBtn = el("button", "je-icon-btn je-icon-btn-sm", {
           onClick: () => {
             delete this.checkedParams[`${node.id}-${w.name}`];
+            delete this.customNames[paramKey];
             const stillHasChecked = this.availableParams.some(
               (p) => p.nodeId === String(node.id) && this.checkedParams[`${p.nodeId}-${p.widgetName}`]
             );
@@ -584,11 +650,18 @@ class JinjaExportDialog {
     return container;
   }
 
+  setCustomName(paramKey, name) {
+    if (name) {
+      this.customNames[paramKey] = name;
+    } else {
+      delete this.customNames[paramKey];
+    }
+  }
+
   renderStep2() {
     const container = el("div", "je-export-step");
-    const output = this.renderOutput();
-    const jsonStr = JSON.stringify(output, null, 2);
-    const pre = el("pre", "je-output-json", { textContent: jsonStr });
+    const text = this.renderOutput();
+    const pre = el("pre", "je-output-json", { textContent: text });
     container.appendChild(pre);
 
     const btnRow = el("div", "je-export-actions");
