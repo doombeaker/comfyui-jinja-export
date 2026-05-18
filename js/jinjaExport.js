@@ -56,7 +56,8 @@ function loadCSS() {
 .je-param-content{flex:1;overflow-y:auto;padding:8px}
 .je-empty-params{color:#666;text-align:center;padding:24px;font-size:12px}
 .je-param-group{border:1px solid #333;border-radius:6px;margin-bottom:8px;overflow:hidden}
-.je-param-highlighted{box-shadow:0 0 0 2px #7c3aed}
+.je-param-highlighted{box-shadow:0 0 0 2px #7c3aed;animation:je-pulse 1s ease-in-out 1}
+@keyframes je-pulse{0%,100%{box-shadow:0 0 0 2px #7c3aed}50%{box-shadow:0 0 0 4px #7c3aed88}}
 .je-param-group-header{display:flex;align-items:center;padding:6px 8px;background:#222240;gap:4px}
 .je-param-node-name{color:#ddd;font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .je-param-node-name:hover{color:#fff}
@@ -138,6 +139,8 @@ class JinjaExportDialog {
     this.sidebarCollapsed = false;
     this.highlightedNodeId = null;
     this.originalNodeColors = new Map();
+    this._originalOnNodeSelected = null;
+    this._highlightTimer = null;
   }
 
   open() {
@@ -156,6 +159,7 @@ class JinjaExportDialog {
       this.saveOriginalNodeColors();
       this.fetchWorkflowIO();
       this.render();
+      this.hookCanvasNodeSelected();
       console.log("[jinja-export] render() done, container attached:", !!this.container);
     } catch (e) {
       console.error("[jinja-export] open() failed:", e);
@@ -164,9 +168,63 @@ class JinjaExportDialog {
 
   close() {
     this.restoreNodeColors();
+    this.unhookCanvasNodeSelected();
     if (this.container) {
       this.container.remove();
       this.container = null;
+    }
+  }
+
+  hookCanvasNodeSelected() {
+    if (!app || !app.canvas) return;
+    this._originalOnNodeSelected = app.canvas.onNodeSelected;
+    const self = this;
+    app.canvas.onNodeSelected = function (node) {
+      if (self._originalOnNodeSelected) {
+        self._originalOnNodeSelected.call(this, node);
+      }
+      self.onCanvasNodeSelected(node);
+    };
+  }
+
+  unhookCanvasNodeSelected() {
+    if (!app || !app.canvas) return;
+    if (this._originalOnNodeSelected) {
+      app.canvas.onNodeSelected = this._originalOnNodeSelected;
+      this._originalOnNodeSelected = null;
+    }
+  }
+
+  onCanvasNodeSelected(node) {
+    if (!node || !this.container) return;
+    const nodeId = String(node.id);
+    const grouped = this.getGroupedParams();
+    if (!grouped[nodeId]) return;
+
+    if (this._highlightTimer) clearTimeout(this._highlightTimer);
+
+    this.highlightedNodeId = nodeId;
+    this.collapsedNodes[nodeId] = false;
+
+    this.updateHighlightInDOM();
+
+    this._highlightTimer = setTimeout(() => {
+      this.highlightedNodeId = null;
+      this.updateHighlightInDOM();
+    }, 3000);
+  }
+
+  updateHighlightInDOM() {
+    if (!this.container) return;
+    const groups = this.container.querySelectorAll(".je-param-group");
+    for (const g of groups) {
+      const gid = g.getAttribute("data-node-id");
+      if (gid === this.highlightedNodeId) {
+        g.classList.add("je-param-highlighted");
+        g.scrollIntoView({ behavior: "smooth", block: "center" });
+      } else {
+        g.classList.remove("je-param-highlighted");
+      }
     }
   }
 
